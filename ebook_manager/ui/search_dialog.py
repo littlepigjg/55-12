@@ -1,385 +1,18 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
-    QLabel, QProgressBar, QScrollArea, QWidget, QCheckBox,
-    QGroupBox, QFormLayout, QTextEdit, QSplitter, QFrame,
-    QSizePolicy, QToolButton, QGraphicsDropShadowEffect, QMessageBox
+    QLabel, QProgressBar, QScrollArea, QWidget, QGroupBox,
+    QFormLayout, QSplitter, QToolButton, QMessageBox
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QPropertyAnimation, QEasingCurve, QTimer
-from PyQt6.QtGui import QPixmap, QFont, QColor, QPalette, QIcon
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from PyQt6.QtGui import QFont
 
 from ..network.manager import (
     NetworkSourceManager, SearchResult, META_FIELDS, FIELD_LABELS
 )
 from ..models import BookMeta
-
-
-SOURCE_ICONS = {
-    "douban": "🟢",
-    "openlibrary": "📚",
-}
-
-SOURCE_NAMES = {
-    "douban": "豆瓣读书",
-    "openlibrary": "OpenLibrary",
-}
-
-
-def _get_diff_style(old_val, new_val):
-    if not old_val and new_val:
-        return "color: #2e7d32; font-weight: bold;"
-    if old_val and new_val and str(old_val) != str(new_val):
-        return "color: #1565c0; font-weight: bold;"
-    return "color: #555;"
-
-
-class _CoverLoader(QThread):
-    loaded = pyqtSignal(str, QPixmap)
-
-    def __init__(self, url: str, key: str):
-        super().__init__()
-        self._url = url
-        self._key = key
-
-    def run(self):
-        if not self._url:
-            return
-        try:
-            import requests
-            from PyQt6.QtCore import QByteArray
-            resp = requests.get(self._url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
-            if resp.status_code == 200:
-                pix = QPixmap()
-                pix.loadFromData(QByteArray(resp.content))
-                if not pix.isNull():
-                    self.loaded.emit(self._key, pix)
-        except Exception:
-            pass
-
-
-class _SearchWorker(QThread):
-    done = pyqtSignal(list)
-    progress = pyqtSignal(str)
-
-    def __init__(self, mgr: NetworkSourceManager, query: str, book_meta: dict, is_isbn: bool = False):
-        super().__init__()
-        self._mgr = mgr
-        self._query = query
-        self._book_meta = book_meta
-        self._is_isbn = is_isbn
-
-    def run(self):
-        try:
-            if self._is_isbn:
-                self.progress.emit("正在通过 ISBN 搜索...")
-                result = self._mgr.search_by_isbn(self._query, book_meta=self._book_meta)
-                if result:
-                    self.done.emit([result])
-                else:
-                    self.done.emit([])
-            else:
-                self.progress.emit("正在搜索豆瓣...")
-                results = self._mgr.search(
-                    self._query,
-                    book_meta=self._book_meta,
-                    max_results=5,
-                    use_cache=True,
-                )
-                self.done.emit(results)
-        except Exception as e:
-            self.done.emit([])
-
-
-class ResultCard(QFrame):
-    field_toggled = pyqtSignal(object, str, bool)
-    expand_toggled = pyqtSignal(object, bool)
-    recommend_requested = pyqtSignal(object)
-    select_all_requested = pyqtSignal(object, bool)
-
-    def __init__(self, result: SearchResult, book_meta: dict, parent=None):
-        super().__init__(parent)
-        self._result = result
-        self._book_meta = book_meta
-        self._expanded = False
-        self._cover_loader = None
-        self._field_checkboxes: dict = {}
-        self._init_ui()
-
-    def _init_ui(self):
-        self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setStyleSheet("""
-            ResultCard {
-                background: white;
-                border: 1px solid #e0e0e0;
-                border-radius: 8px;
-            }
-            ResultCard:hover {
-                border-color: #4a9eff;
-            }
-        """)
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(10)
-        shadow.setColor(QColor(0, 0, 0, 15))
-        shadow.setOffset(0, 2)
-        self.setGraphicsEffect(shadow)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-
-        header = QHBoxLayout()
-        header.setSpacing(12)
-
-        self.cover_label = QLabel()
-        self.cover_label.setFixedSize(72, 96)
-        self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_label.setStyleSheet("""
-            QLabel {
-                background: #f5f5f5;
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                color: #aaa;
-                font-size: 11px;
-            }
-        """)
-        self.cover_label.setText("无封面")
-        header.addWidget(self.cover_label)
-
-        info_layout = QVBoxLayout()
-        info_layout.setSpacing(4)
-
-        title_row = QHBoxLayout()
-        icon = SOURCE_ICONS.get(self._result.source, "📖")
-        src_name = SOURCE_NAMES.get(self._result.source, self._result.source)
-        title_label = QLabel(f"{icon} {self._result.title or '(无书名)'}")
-        title_label.setFont(QFont("", 11, QFont.Weight.Bold))
-        title_label.setWordWrap(True)
-        title_row.addWidget(title_label, 1)
-        info_layout.addLayout(title_row)
-
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(10)
-        if self._result.author:
-            auth_lbl = QLabel(f"✍️ {self._result.author}")
-            auth_lbl.setStyleSheet("color: #555; font-size: 12px;")
-            meta_row.addWidget(auth_lbl)
-        if self._result.rating:
-            rate_lbl = QLabel(f"⭐ {self._result.rating}")
-            rate_lbl.setStyleSheet("color: #f57c00; font-size: 12px; font-weight: bold;")
-            meta_row.addWidget(rate_lbl)
-        meta_row.addStretch()
-        info_layout.addLayout(meta_row)
-
-        src_row = QHBoxLayout()
-        src_lbl = QLabel(f"来源: {src_name}")
-        src_lbl.setStyleSheet("color: #888; font-size: 11px;")
-        src_row.addWidget(src_lbl)
-        if self._result.source_url:
-            url_lbl = QLabel(f"🔗 <a href=\"{self._result.source_url}\" style=\"color:#4a9eff;font-size:11px;\">查看原页面</a>")
-            url_lbl.setOpenExternalLinks(True)
-            src_row.addWidget(url_lbl)
-        src_row.addStretch()
-
-        conf = self._result.confidence
-        conf_pct = int(conf * 100)
-        if conf_pct >= 80:
-            conf_color = "#2e7d32"
-            conf_text = f"高匹配 ({conf_pct}%)"
-        elif conf_pct >= 50:
-            conf_color = "#f57c00"
-            conf_text = f"中匹配 ({conf_pct}%)"
-        else:
-            conf_color = "#888"
-            conf_text = f"低匹配 ({conf_pct}%)"
-        conf_lbl = QLabel(f"🎯 {conf_text}")
-        conf_lbl.setStyleSheet(f"color: {conf_color}; font-size: 11px; font-weight: bold;")
-        src_row.addWidget(conf_lbl)
-        info_layout.addLayout(src_row)
-
-        header.addLayout(info_layout, 1)
-        layout.addLayout(header)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-
-        self.expand_btn = QToolButton()
-        self.expand_btn.setText("展开详情 ▼")
-        self.expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.expand_btn.setStyleSheet("""
-            QToolButton {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                padding: 4px 10px;
-                background: #fafafa;
-                font-size: 12px;
-            }
-            QToolButton:hover { background: #f0f7ff; border-color: #4a9eff; color: #4a9eff; }
-        """)
-        self.expand_btn.clicked.connect(self._toggle_expand)
-        btn_row.addWidget(self.expand_btn)
-
-        self.select_all_btn = QPushButton("全选字段")
-        self.select_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.select_all_btn.setStyleSheet("""
-            QPushButton {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                padding: 4px 10px;
-                background: white;
-                font-size: 12px;
-            }
-            QPushButton:hover { background: #f0f7ff; border-color: #4a9eff; color: #4a9eff; }
-        """)
-        self.select_all_btn.clicked.connect(lambda: self.select_all_requested.emit(self._result, True))
-        btn_row.addWidget(self.select_all_btn)
-
-        self.clear_all_btn = QPushButton("清除勾选")
-        self.clear_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.clear_all_btn.setStyleSheet("""
-            QPushButton {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                padding: 4px 10px;
-                background: white;
-                font-size: 12px;
-            }
-            QPushButton:hover { background: #fff0f0; border-color: #e53935; color: #e53935; }
-        """)
-        self.clear_all_btn.clicked.connect(lambda: self.select_all_requested.emit(self._result, False))
-        btn_row.addWidget(self.clear_all_btn)
-
-        self.recommend_btn = QPushButton("✨ 智能推荐")
-        self.recommend_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.recommend_btn.setStyleSheet("""
-            QPushButton {
-                border: 1px solid #ffb74d;
-                border-radius: 4px;
-                padding: 4px 10px;
-                background: #fff8e1;
-                font-size: 12px;
-                color: #e65100;
-                font-weight: bold;
-            }
-            QPushButton:hover { background: #ffecb3; }
-        """)
-        self.recommend_btn.clicked.connect(lambda: self.recommend_requested.emit(self._result))
-        btn_row.addWidget(self.recommend_btn)
-
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
-
-        self.detail_container = QWidget()
-        self.detail_layout = QVBoxLayout(self.detail_container)
-        self.detail_layout.setContentsMargins(0, 8, 0, 0)
-        self.detail_layout.setSpacing(6)
-        self.detail_container.setVisible(False)
-        layout.addWidget(self.detail_container)
-
-        self._build_field_checkboxes()
-
-        if self._result.cover_url:
-            QTimer.singleShot(50, self._load_cover)
-
-    def _load_cover(self):
-        self._cover_loader = _CoverLoader(self._result.cover_url, self._result.source_url or self._result.title)
-        self._cover_loader.loaded.connect(self._on_cover_loaded)
-        self._cover_loader.start()
-
-    def _on_cover_loaded(self, key: str, pixmap: QPixmap):
-        scaled = pixmap.scaled(72, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self.cover_label.setPixmap(scaled)
-        self.cover_label.setText("")
-
-    def _build_field_checkboxes(self):
-        for f in META_FIELDS:
-            val = self._result.get_field(f)
-            if isinstance(val, list):
-                val_str = ", ".join(str(v) for v in val)
-            else:
-                val_str = str(val) if val else ""
-            if not val_str:
-                continue
-
-            row = QHBoxLayout()
-            row.setSpacing(8)
-
-            cb = QCheckBox()
-            cb.setCursor(Qt.CursorShape.PointingHandCursor)
-            cb.stateChanged.connect(lambda state, field=f: self.field_toggled.emit(self._result, field, state == Qt.CheckState.Checked.value))
-            self._field_checkboxes[f] = cb
-            row.addWidget(cb)
-
-            label_layout = QVBoxLayout()
-            label_layout.setSpacing(2)
-
-            name_lbl = QLabel(FIELD_LABELS.get(f, f))
-            name_lbl.setStyleSheet("color: #888; font-size: 11px;")
-            label_layout.addWidget(name_lbl)
-
-            display = val_str[:120] + ("..." if len(val_str) > 120 else "")
-            old_val = self._book_meta.get(f, "")
-            if isinstance(old_val, list):
-                old_val = ", ".join(str(v) for v in old_val)
-            style = _get_diff_style(old_val, val_str)
-            val_lbl = QLabel(display)
-            val_lbl.setStyleSheet(style)
-            val_lbl.setWordWrap(True)
-            label_layout.addWidget(val_lbl)
-
-            row.addLayout(label_layout, 1)
-
-            conf_val = self._result.field_confidence.get(f, 0)
-            if conf_val > 0:
-                conf_pct = int(conf_val * 100)
-                if conf_pct >= 80:
-                    badge_color = "#c8e6c9"
-                    badge_text = "高置信"
-                elif conf_pct >= 60:
-                    badge_color = "#fff9c4"
-                    badge_text = "中置信"
-                else:
-                    badge_color = "#ffccbc"
-                    badge_text = "低置信"
-                conf_badge = QLabel(f"{badge_text} {conf_pct}%")
-                conf_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                conf_badge.setFixedHeight(20)
-                conf_badge.setStyleSheet(f"""
-                    QLabel {{
-                        background: {badge_color};
-                        border-radius: 10px;
-                        padding: 2px 8px;
-                        font-size: 10px;
-                        color: #444;
-                        font-weight: bold;
-                    }}
-                """)
-                row.addWidget(conf_badge)
-
-            self.detail_layout.addLayout(row)
-
-    def _toggle_expand(self):
-        self._expanded = not self._expanded
-        self.detail_container.setVisible(self._expanded)
-        if self._expanded:
-            self.expand_btn.setText("收起详情 ▲")
-        else:
-            self.expand_btn.setText("展开详情 ▼")
-        self.expand_toggled.emit(self._result, self._expanded)
-
-    def set_field_checked(self, field: str, checked: bool):
-        cb = self._field_checkboxes.get(field)
-        if cb:
-            cb.blockSignals(True)
-            cb.setChecked(checked)
-            cb.blockSignals(False)
-
-    def set_all_fields(self, checked: bool):
-        for f, cb in self._field_checkboxes.items():
-            cb.blockSignals(True)
-            cb.setChecked(checked)
-            cb.blockSignals(False)
-
-    def get_result(self) -> SearchResult:
-        return self._result
+from .search_workers import SearchWorker
+from .search_result_card import ResultCard, LIST_FIELDS
+from .selection_manager import SelectionManager, FieldSelection
 
 
 class OnlineSearchDialog(QDialog):
@@ -389,9 +22,8 @@ class OnlineSearchDialog(QDialog):
         self._source_manager = source_manager
         self._results: list = []
         self._cards: dict = {}
-        self._selected_fields: dict = {}
         self._worker = None
-        self._cover_loaders: list = []
+        self._selection_mgr = SelectionManager()
 
         if self._books:
             self._book_meta = self._books[0].to_dict()
@@ -569,6 +201,24 @@ class OnlineSearchDialog(QDialog):
         self.results_count_label = QLabel("🔍 搜索结果")
         self.results_count_label.setStyleSheet("font-weight: bold; font-size: 13px; color: #333;")
         results_header.addWidget(self.results_count_label)
+
+        self.clear_all_btn = QToolButton()
+        self.clear_all_btn.setText("清除所有勾选")
+        self.clear_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_all_btn.setStyleSheet("""
+            QToolButton {
+                border: 1px solid #e53935;
+                border-radius: 4px;
+                padding: 4px 10px;
+                background: white;
+                font-size: 12px;
+                color: #e53935;
+            }
+            QToolButton:hover { background: #fff0f0; }
+        """)
+        self.clear_all_btn.clicked.connect(self._clear_all_selections)
+        results_header.addWidget(self.clear_all_btn)
+
         results_header.addStretch()
         right_layout.addLayout(results_header)
 
@@ -621,6 +271,7 @@ class OnlineSearchDialog(QDialog):
 
         self.apply_btn = QPushButton("✅ 确认应用")
         self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_btn.setEnabled(False)
         self.apply_btn.setStyleSheet("""
             QPushButton {
                 background: #43a047;
@@ -657,26 +308,41 @@ class OnlineSearchDialog(QDialog):
         self._start_search(query, is_isbn=True)
 
     def _start_search(self, query: str, is_isbn: bool):
+        if self._worker and self._worker.isRunning():
+            self._worker.terminate()
+            self._worker.wait()
+
         self.progress.setVisible(True)
         self.search_btn.setEnabled(False)
         self.isbn_search_btn.setEnabled(False)
         self.status_label.setText("正在搜索...")
         self._clear_results()
 
-        self._worker = _SearchWorker(self._source_manager, query, self._book_meta, is_isbn)
+        self._worker = SearchWorker(
+            self._source_manager, query, self._book_meta,
+            is_isbn=is_isbn, max_results=5, use_cache=True
+        )
         self._worker.done.connect(self._on_search_done)
         self._worker.progress.connect(self._on_search_progress)
+        self._worker.error.connect(self._on_search_error)
         self._worker.start()
 
     def _on_search_progress(self, msg: str):
         self.status_label.setText(msg)
 
+    def _on_search_error(self, err: str):
+        self.status_label.setText(f"搜索出错: {err}")
+
     def _on_search_done(self, results: list):
         self.progress.setVisible(False)
         self.search_btn.setEnabled(True)
         self.isbn_search_btn.setEnabled(True)
+
         self._results = results
         self.results_count_label.setText(f"🔍 搜索结果 ({len(results)})")
+
+        for r in results:
+            self._selection_mgr.register_result(r)
 
         if not results:
             self.status_label.setText("未找到匹配结果，请尝试其他关键词")
@@ -695,97 +361,71 @@ class OnlineSearchDialog(QDialog):
             best = results[0]
             recommended = self._source_manager.get_recommended_fields(best, self._book_meta)
             card = self._cards.get(id(best))
-            if card:
+            if card and recommended:
                 for f in recommended:
-                    card.set_field_checked(f, True)
-                    self._mark_field(best, f, True)
+                    self._selection_mgr.set_field(best, f, True, exclusive=True)
+                self._sync_card_ui()
             self._refresh_preview()
 
     def _clear_results(self):
-        self._selected_fields.clear()
+        if self._worker and self._worker.isRunning():
+            self._worker.terminate()
+            self._worker.wait()
+
+        self._results = []
+
+        for card in self._cards.values():
+            card.cleanup()
+
         self._cards.clear()
+
+        self._selection_mgr.reset()
+
         while self.results_inner.count() > 1:
             item = self.results_inner.takeAt(0)
             w = item.widget()
             if w:
                 w.deleteLater()
+
         self._refresh_preview()
 
-    def _mark_field(self, result: SearchResult, field: str, checked: bool):
-        rid = id(result)
-        if rid not in self._selected_fields:
-            self._selected_fields[rid] = set()
-        if checked:
-            self._selected_fields[rid].add(field)
-        else:
-            self._selected_fields[rid].discard(field)
-            if not self._selected_fields[rid]:
-                del self._selected_fields[rid]
+    def _sync_card_ui(self):
+        for result in self._results:
+            card = self._cards.get(id(result))
+            if not card:
+                continue
+            fields = card.get_checkable_fields()
+            for f in fields:
+                selected = self._selection_mgr.is_selected(result, f)
+                card.set_field_checked(f, selected)
 
     def _on_field_toggled(self, result: SearchResult, field: str, checked: bool):
-        for r in self._results:
-            if id(r) != id(result):
-                card = self._cards.get(id(r))
-                if card:
-                    card.set_field_checked(field, False)
-                rid = id(r)
-                if rid in self._selected_fields:
-                    self._selected_fields[rid].discard(field)
-        self._mark_field(result, field, checked)
+        self._selection_mgr.set_field(result, field, checked, exclusive=True)
+        self._sync_card_ui()
         self._refresh_preview()
 
     def _on_select_all(self, result: SearchResult, checked: bool):
-        card = self._cards.get(id(result))
-        if not card:
-            return
-        card.set_all_fields(checked)
-        for f in result.non_empty_fields():
-            if checked:
-                for r in self._results:
-                    if id(r) != id(result):
-                        other_card = self._cards.get(id(r))
-                        if other_card:
-                            other_card.set_field_checked(f, False)
-                        rid = id(r)
-                        if rid in self._selected_fields:
-                            self._selected_fields[rid].discard(f)
-            self._mark_field(result, f, checked)
+        self._selection_mgr.set_all_fields(result, checked, exclusive=True)
+        self._sync_card_ui()
         self._refresh_preview()
 
     def _on_recommend(self, result: SearchResult):
-        card = self._cards.get(id(result))
-        if not card:
-            return
+        self._selection_mgr.clear_result(result)
         recommended = self._source_manager.get_recommended_fields(result, self._book_meta)
-        card.set_all_fields(False)
-        rid = id(result)
-        if rid in self._selected_fields:
-            self._selected_fields[rid].clear()
         for f in recommended:
-            card.set_field_checked(f, True)
-            for r in self._results:
-                if id(r) != id(result):
-                    other_card = self._cards.get(id(r))
-                    if other_card:
-                        other_card.set_field_checked(f, False)
-                    other_rid = id(r)
-                    if other_rid in self._selected_fields:
-                        self._selected_fields[other_rid].discard(f)
-            self._mark_field(result, f, True)
+            self._selection_mgr.set_field(result, f, True, exclusive=True)
+        self._sync_card_ui()
+        self._refresh_preview()
+
+    def _clear_all_selections(self):
+        self._selection_mgr.reset()
+        for r in self._results:
+            self._selection_mgr.register_result(r)
+        self._sync_card_ui()
         self._refresh_preview()
 
     def _refresh_preview(self):
-        merged = dict(self._book_meta)
-        for result in self._results:
-            rid = id(result)
-            fields = self._selected_fields.get(rid, set())
-            for f in fields:
-                val = result.get_field(f)
-                if isinstance(val, list):
-                    if val:
-                        merged[f] = val
-                elif val:
-                    merged[f] = val
+        merged = self._selection_mgr.merge_changes(self._book_meta)
 
         for f in META_FIELDS:
             val = merged.get(f, "")
@@ -795,14 +435,23 @@ class OnlineSearchDialog(QDialog):
                 val_str = str(val) if val else "(空)"
             old_val = self._book_meta.get(f, "")
             if isinstance(old_val, list):
-                old_val = ", ".join(str(v) for v in old_val)
+                old_val_str = ", ".join(str(v) for v in old_val) if old_val else ""
+            else:
+                old_val_str = str(old_val) if old_val else ""
 
             lbl = self._preview_fields[f]
-            changed = str(val) != str(self._book_meta.get(f, "")) and (
+
+            def vals_equal(a, b):
+                if isinstance(a, list) and isinstance(b, list):
+                    return sorted(str(x) for x in a) == sorted(str(x) for x in b)
+                return str(a) == str(b)
+
+            changed = not vals_equal(val, self._book_meta.get(f, "")) and (
                 bool(val) or bool(self._book_meta.get(f, ""))
             )
+
             if changed:
-                if not old_val and val:
+                if not old_val_str and val_str and val_str != "(空)":
                     lbl.setStyleSheet("color: #2e7d32; font-weight: bold; font-size: 12px;")
                 else:
                     lbl.setStyleSheet("color: #1565c0; font-weight: bold; font-size: 12px;")
@@ -810,7 +459,7 @@ class OnlineSearchDialog(QDialog):
                 lbl.setStyleSheet("color: #555; font-size: 12px;")
             lbl.setText(val_str)
 
-        total_selected = sum(len(s) for s in self._selected_fields.values())
+        total_selected = self._selection_mgr.total_selected_count()
         if total_selected > 0:
             self.apply_btn.setText(f"✅ 确认应用 ({total_selected} 个字段)")
             self.apply_btn.setEnabled(True)
@@ -819,18 +468,7 @@ class OnlineSearchDialog(QDialog):
             self.apply_btn.setEnabled(False)
 
     def _collect_changes(self) -> dict:
-        changes = {}
-        for result in self._results:
-            rid = id(result)
-            fields = self._selected_fields.get(rid, set())
-            for f in fields:
-                val = result.get_field(f)
-                if isinstance(val, list):
-                    if val:
-                        changes[f] = val
-                elif val:
-                    changes[f] = val
-        return changes
+        return self._selection_mgr.collect_changes()
 
     def _on_apply(self):
         changes = self._collect_changes()
@@ -841,3 +479,19 @@ class OnlineSearchDialog(QDialog):
 
     def get_selected_data(self) -> dict:
         return self._collect_changes()
+
+    def reject(self):
+        if self._worker and self._worker.isRunning():
+            self._worker.terminate()
+            self._worker.wait()
+        for card in self._cards.values():
+            card.cleanup()
+        super().reject()
+
+    def done(self, r):
+        if self._worker and self._worker.isRunning():
+            self._worker.terminate()
+            self._worker.wait()
+        for card in self._cards.values():
+            card.cleanup()
+        super().done(r)

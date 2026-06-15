@@ -202,18 +202,20 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "请先选择书籍")
             return
         dialog = OnlineSearchDialog(books, self._source_manager, self)
-        if dialog.exec() == OnlineSearchDialog.DialogCode.Accepted:
-            changes = dialog.get_selected_data()
-            if changes:
-                for book in books:
-                    self._editor.apply_to_single(book, changes)
-                    if book.file_format == "epub":
-                        self._editor.save_epub_metadata(book)
-                self.book_table.load_books(self._books)
-                changed_fields = ", ".join(changes.keys())
-                self.statusBar().showMessage(
-                    f"已更新 {len(books)} 本书的元数据: {changed_fields}"
-                )
+
+        def _on_applied(changes):
+            for book in books:
+                self._editor.apply_to_single(book, changes)
+                if book.file_format == "epub":
+                    self._editor.save_epub_metadata(book)
+            self.book_table.load_books(self._books)
+            changed_fields = ", ".join(changes.keys())
+            self.statusBar().showMessage(
+                f"已更新 {len(books)} 本书的元数据: {changed_fields}"
+            )
+
+        dialog.applied.connect(_on_applied)
+        dialog.exec()
 
     def _on_convert_requested(self, books: list):
         if not books:

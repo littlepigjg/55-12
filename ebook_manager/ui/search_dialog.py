@@ -16,6 +16,8 @@ from .selection_manager import SelectionManager, FieldSelection
 
 
 class OnlineSearchDialog(QDialog):
+    applied = pyqtSignal(dict)
+
     def __init__(self, books: list, source_manager: NetworkSourceManager, parent=None):
         super().__init__(parent)
         self._books = books
@@ -24,6 +26,7 @@ class OnlineSearchDialog(QDialog):
         self._cards: dict = {}
         self._worker = None
         self._selection_mgr = SelectionManager()
+        self._applied_count = 0
 
         if self._books:
             self._book_meta = self._books[0].to_dict()
@@ -254,9 +257,9 @@ class OnlineSearchDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addStretch()
 
-        self.cancel_btn = QPushButton("取消")
-        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.setStyleSheet("""
+        self.close_btn = QPushButton("关闭")
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setStyleSheet("""
             QPushButton {
                 background: white;
                 border: 1px solid #ddd;
@@ -266,10 +269,10 @@ class OnlineSearchDialog(QDialog):
             }
             QPushButton:hover { background: #f5f5f5; }
         """)
-        self.cancel_btn.clicked.connect(self.reject)
-        btn_row.addWidget(self.cancel_btn)
+        self.close_btn.clicked.connect(self.close)
+        btn_row.addWidget(self.close_btn)
 
-        self.apply_btn = QPushButton("✅ 确认应用")
+        self.apply_btn = QPushButton("✅ 应用")
         self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_btn.setEnabled(False)
         self.apply_btn.setStyleSheet("""
@@ -475,18 +478,49 @@ class OnlineSearchDialog(QDialog):
         if not changes:
             QMessageBox.information(self, "提示", "请先勾选要更新的字段")
             return
-        self.accept()
+
+        self.applied.emit(changes)
+        self._update_base_meta(changes)
+        self._applied_count += 1
+
+        field_names = ", ".join(FIELD_LABELS.get(f, f) for f in changes.keys())
+        self.status_label.setText(f"✅ 已应用 {len(changes)} 个字段: {field_names}（累计 {self._applied_count} 次）")
+
+        self._selection_mgr.reset()
+        for r in self._results:
+            self._selection_mgr.register_result(r)
+        self._sync_card_ui()
+        self._refresh_preview()
 
     def get_selected_data(self) -> dict:
         return self._collect_changes()
 
-    def reject(self):
+    def _update_base_meta(self, changes: dict):
+        merged = self._selection_mgr.merge_changes(self._book_meta)
+        self._book_meta = merged
+
+        for f in META_FIELDS:
+            val = merged.get(f, "")
+            if isinstance(val, list):
+                val_str = ", ".join(str(v) for v in val) if val else "(空)"
+            else:
+                val_str = str(val) if val else "(空)"
+            lbl = self._current_fields.get(f)
+            if lbl:
+                lbl.setText(val_str)
+
+        for result in self._results:
+            card = self._cards.get(id(result))
+            if card:
+                card._book_meta = self._book_meta
+
+    def closeEvent(self, event):
         if self._worker and self._worker.isRunning():
             self._worker.terminate()
             self._worker.wait()
         for card in self._cards.values():
             card.cleanup()
-        super().reject()
+        super().closeEvent(event)
 
     def done(self, r):
         if self._worker and self._worker.isRunning():

@@ -512,7 +512,7 @@ class OnlineSearchDialog(QDialog):
         for result in self._results:
             card = self._cards.get(id(result))
             if card:
-                card._book_meta = self._book_meta
+                card.update_book_meta(self._book_meta)
 
     def closeEvent(self, event):
         if self._worker and self._worker.isRunning():

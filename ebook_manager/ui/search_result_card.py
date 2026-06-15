@@ -47,6 +47,7 @@ class ResultCard(QFrame):
         self._expanded = False
         self._cover_loader = None
         self._field_checkboxes: dict = {}
+        self._field_labels: dict = {}
         self._init_ui()
 
     def _init_ui(self):
@@ -274,6 +275,7 @@ class ResultCard(QFrame):
             val_lbl.setStyleSheet(style)
             val_lbl.setWordWrap(True)
             label_layout.addWidget(val_lbl)
+            self._field_labels[f] = val_lbl
 
             row.addLayout(label_layout, 1)
 
@@ -337,6 +339,21 @@ class ResultCard(QFrame):
     def is_field_checked(self, field: str) -> bool:
         cb = self._field_checkboxes.get(field)
         return cb.isChecked() if cb else False
+
+    def update_book_meta(self, book_meta: dict):
+        self._book_meta = book_meta
+        self.refresh_styles()
+
+    def refresh_styles(self):
+        for f, lbl in self._field_labels.items():
+            val = self._result.get_field(f)
+            if isinstance(val, list):
+                val_str = ", ".join(str(v) for v in val) if val else ""
+            else:
+                val_str = str(val) if val else ""
+            old_val = self._book_meta.get(f, "")
+            style = _get_diff_style(old_val, val_str)
+            lbl.setStyleSheet(style)
 
     def cleanup(self):
         if self._cover_loader and self._cover_loader.isRunning():

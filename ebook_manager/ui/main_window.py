@@ -203,22 +203,17 @@ class MainWindow(QMainWindow):
             return
         dialog = OnlineSearchDialog(books, self._source_manager, self)
         if dialog.exec() == OnlineSearchDialog.DialogCode.Accepted:
-            data = dialog.get_selected_data()
-            if data:
-                overwrite = QMessageBox.question(
-                    self,
-                    "确认",
-                    "是否用搜索结果覆盖已有元数据？\n选\"是\"覆盖全部，选\"否\"仅填充空字段",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
-                )
-                if overwrite == QMessageBox.StandardButton.Cancel:
-                    return
+            changes = dialog.get_selected_data()
+            if changes:
                 for book in books:
-                    self._editor.merge_from_source(book, data, overwrite=(overwrite == QMessageBox.StandardButton.Yes))
+                    self._editor.apply_to_single(book, changes)
                     if book.file_format == "epub":
                         self._editor.save_epub_metadata(book)
                 self.book_table.load_books(self._books)
-                self.statusBar().showMessage(f"已从在线源填充 {len(books)} 本书的元数据")
+                changed_fields = ", ".join(changes.keys())
+                self.statusBar().showMessage(
+                    f"已更新 {len(books)} 本书的元数据: {changed_fields}"
+                )
 
     def _on_convert_requested(self, books: list):
         if not books:
